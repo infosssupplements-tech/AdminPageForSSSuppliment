@@ -24,6 +24,7 @@ import {
   PanelLeft,
   Volume2,
   VolumeX,
+  FileText,
 } from "lucide-react"
 import { UsersPage } from "@/components/pages/users-page"
 import { ReferralsPage } from "@/components/pages/referrals-page"
@@ -35,8 +36,9 @@ import { SportsProductsPage } from "@/components/pages/sports-products-page"
 import { BillingPage } from "@/components/pages/billing-page"
 import { OutOfStockProductsPage } from "@/components/pages/out-of-stock-products-page"
 import { NearExpiryProductsPage } from "@/components/pages/near-expiry-products-page"
+import { ApiReferencePage } from "@/components/pages/api-reference-page"
 
-type Page = "dashboard" | "users" | "referrals" | "orders" | "web-products" | "inventory-dashboard" | "supplements-products" | "sports-products" | "billing" | "out-of-stock" | "near-expiry"
+type Page = "dashboard" | "users" | "referrals" | "orders" | "web-products" | "inventory-dashboard" | "supplements-products" | "sports-products" | "billing" | "out-of-stock" | "near-expiry" | "api-reference"
 
 // --- Web Audio API Click Sound Helper ---
 let audioCtx: AudioContext | null = null;
@@ -81,6 +83,7 @@ const navSections = [
       { id: "referrals" as Page, label: "Referrals", icon: Gift },
       { id: "orders" as Page, label: "Orders", icon: ShoppingCart },
       { id: "web-products" as Page, label: "WebProducts", icon: Package },
+      { id: "api-reference" as Page, label: "API Reference", icon: FileText },
     ]
   },
   {
@@ -269,6 +272,7 @@ export function AdminDashboard() {
       case "billing": return <BillingPage />
       case "out-of-stock": return <OutOfStockProductsPage />
       case "near-expiry": return <NearExpiryProductsPage />
+      case "api-reference": return <ApiReferencePage />
       default: return <DashboardOverview />
     }
   }
@@ -285,6 +289,7 @@ export function AdminDashboard() {
     billing: "Billing",
     "out-of-stock": "Out of Stock Products",
     "near-expiry": "Near Expiry Products",
+    "api-reference": "API Reference",
   }
 
   return (
