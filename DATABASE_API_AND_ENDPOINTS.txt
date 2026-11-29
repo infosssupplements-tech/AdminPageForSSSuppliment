@@ -1,0 +1,357 @@
+SS SUPPLEMENT ADMIN — DATABASE AND API REFERENCE
+================================================
+
+Purpose
+-------
+This file documents the API routes and MongoDB-backed data structures currently
+implemented in this repository. It is based on Backend/accounts/AccountUrls.py,
+Backend/accounts/viewsAdmin.py, Backend/accounts/serializers_admin.py,
+Backend/accounts/db.py, and the AdminPage Next.js API routes.
+
+Important: request and response examples below show the implemented structure,
+not a promise that every field is strictly validated. Several admin serializers
+accept arbitrary JSON objects. Confirm field names in the active frontend/data
+before changing production records.
+
+1. SYSTEM / DATABASE OVERVIEW
+-----------------------------
+Database: MongoDB (PyMongo), not Django ORM. Django's accounts/models.py user
+model is marked managed=False and exists for framework compatibility; user,
+product, order, bill, and inventory records described here live in MongoDB.
+
+Collections used by the admin API:
+  users
+  admins
+  referrals
+  orders
+  products
+  supplement_inventory
+  sports_inventory
+  bills
+  bill_items
+
+MongoDB ObjectId values are returned as strings in JSON as _id. Some product
+records may also have a custom id field. BACKEND_URL is the configured server
+base URL consumed by the Next.js proxy; do not expose database credentials in a
+browser or include secrets in API requests.
+
+2. API BASE URLS AND REQUEST CONVENTIONS
+----------------------------------------
+Admin dashboard (browser-facing Next.js proxy):
+  /api/admin/<route>
+
+Django admin API (server-to-server base):
+  <BACKEND_URL>/admin-api/<route>
+
+The Next.js route handlers proxy requests to the Django backend and forward the
+admin_token cookie. The dashboard uses same-origin /api/admin/... routes.
+
+Content-Type for JSON bodies:
+  Content-Type: application/json
+
+Admin authentication:
+  POST /api/admin/auth/login/ sets an HttpOnly admin_token cookie on success.
+  Subsequent requests through the dashboard proxy use that cookie. The Django
+  admin API uses AdminJWTAuthentication; protected routes require a valid admin
+  JWT. Do not put admin credentials or tokens in client-side source code.
+
+Common response conventions:
+  Success: {"success": true, "data": ...}
+  Error:   {"success": false, "error": "..."}
+  List endpoints commonly include pagination: {"total", "page", "page_size",
+  "total_pages"}. Some endpoints return their data directly without a data
+  wrapper; check the endpoint-specific notes below.
+
+Common status codes:
+  200 success/read/update; 201 created; 400 invalid request; 401
+  unauthenticated/invalid login; 404 record not found; 500/503 server or
+  database failure. Validation errors may return an object in error rather
+  than a plain string.
+
+3. ADMIN AUTHENTICATION AND DASHBOARD
+-------------------------------------
+POST /api/admin/auth/login/
+  Backend route: POST /admin-api/auth/login/
+  Body: {"email":"admin@example.com", "password":"..."}
+  Success: {"success":true,"token":"...","admin":{"_id":"...",
+            "email":"...","name":"..."}}
+  Also sets HttpOnly admin_token cookie. Invalid credentials return 401.
+
+GET /api/admin/auth/me/
+  Backend route: GET /admin-api/auth/me/
+  Auth required. Returns {"success":true,"admin":{"_id":"...",
+  "email":"...","name":"..."}}.
+
+POST /api/admin/auth/logout/
+  Backend route: POST /admin-api/auth/logout/
+  Auth required. Returns {"success":true,"message":"Logged out successfully"}
+  and deletes admin_token cookie.
+
+POST /api/admin/test/
+  Backend route: POST /admin-api/test/
+  Public test endpoint. Returns {"ok":true}.
+
+GET /api/admin/dashboard/
+  Backend route: GET /admin-api/dashboard/
+  Auth required. Data includes total_users, total_orders, total_products,
+  total_referrals, total_revenue, pending_orders, recent_orders, and
+  recent_referrals.
+
+4. ADMIN USERS
+--------------
+GET    /api/admin/users/?page=1&page_size=20&search=<text>
+POST   /api/admin/users/
+GET    /api/admin/users/<id>/
+PUT    /api/admin/users/<id>/
+DELETE /api/admin/users/<id>/
+GET    /api/admin/users/<id>/addresses/
+
+List search looks across name, email, and phone. Results sort newest first.
+Create requires phone, email, and name. Common user fields are:
+  {"name":"Customer Name", "email":"customer@example.com",
+   "phone":"+10000000000", "points":0, "referral_code":"CODE",
+   "password":"..."}
+
+The admin create path hashes the password; if omitted, current code uses a
+fallback default. Do not rely on that fallback for real accounts. Do not return
+or log passwords. Update accepts fields from the request and updates updated_at.
+Delete permanently removes the MongoDB user record. Address lookup collects
+address objects from that user's orders; response data is an array.
+
+5. ADMIN REFERRALS
+------------------
+GET    /api/admin/referrals/?page=1&page_size=20&status=<status>&search=<text>
+POST   /api/admin/referrals/
+GET    /api/admin/referrals/<id>/
+PUT    /api/admin/referrals/<id>/
+DELETE /api/admin/referrals/<id>/
+
+Search checks referred_user.name, referred_user.email, and referrer_id.
+Example referral shape (fields are passed through by a loose serializer):
+  {"referrer_id":"<user-id>",
+   "referred_user":{"name":"New Customer","email":"new@example.com"},
+   "referrer_points":0,"referee_points":0,"status":"pending"}
+
+6. ADMIN ORDERS
+---------------
+GET    /api/admin/orders/?page=1&page_size=20&status=<status>
+       &payment_method=<method>&search=<text>
+POST   /api/admin/orders/
+GET    /api/admin/orders/<id>/
+PUT    /api/admin/orders/<id>/
+PATCH  /api/admin/orders/<id>/status/
+DELETE /api/admin/orders/<id>/
+
+List search checks order_id, address.fullName, and address.phone. Status PATCH
+accepts only: pending, confirmed, packed_and_ready, shipped, out_for_delivery,
+delivered, cancelled.
+  {"status":"shipped", "status_changed_at":"2026-01-30T12:00:00Z"}
+
+Order create/update uses a loose JSON-object serializer. A representative
+stored order can include order_id, user_id, items, address, payment_method,
+status, cash_paid, created_at, and updated_at; confirm the exact shape against
+current order records/client code before sending a write. Dashboard revenue
+sums cash_paid for confirmed, shipped, and delivered orders.
+
+7. CATALOG PRODUCTS (NOT INVENTORY BATCHES)
+-------------------------------------------
+GET    /api/admin/products/?page=1&page_size=20&category=<text>&brand=<text>
+       &inStock=true|false&search=<text>
+POST   /api/admin/products/
+GET    /api/admin/products/<id>/
+PUT    /api/admin/products/<id>/
+DELETE /api/admin/products/<id>/
+
+Catalog filters: category, brand, inStock, and search (name/brand/category).
+Product create/update bodies are flexible JSON objects; typical fields include:
+  {"id":"optional-custom-id", "name":"Product name", "brand":"Brand",
+   "category":"Category", "price":0, "inStock":true,
+   "description":"...", "image":"..."}
+
+The backend sets created_at on create and updated_at on update. Detail lookup
+accepts Mongo _id or falls back to custom id when the path value is not an
+ObjectId. Product and stock inventory are different collections/endpoints.
+
+8. INVENTORY DASHBOARD AND STOCK RECORDS
+----------------------------------------
+GET /api/admin/inventory/dashboard/
+  Returns total_products, total_value, total_supplements, total_sports,
+  near_expiry_products (supplements with pcs > 0 sorted by exp_date), total_bills.
+
+GET /api/admin/inventory/total-products/
+  Returns {"data":{"supplements":[...],"sports":[...]}}. Despite its route
+  name, this returns both full inventory lists, not only totals.
+
+GET /api/admin/inventory/near-expiry/
+  Returns supplement inventory with pcs > 0, sorted by exp_date ascending.
+  The endpoint itself does not apply a date window; the frontend highlights
+  upcoming expiry items.
+
+SUPPLEMENT INVENTORY
+GET    /api/admin/inventory/supplements/?page=1&page_size=20&search=<text>
+POST   /api/admin/inventory/supplements/
+GET    /api/admin/inventory/supplements/<id>/
+PUT    /api/admin/inventory/supplements/<id>/
+DELETE /api/admin/inventory/supplements/<id>/
+
+Create and PUT require batch_code, name, distributor, mfg_date, exp_date, pcs,
+and price. pcs and price must not be negative; total is calculated as pcs *
+price. Duplicate batch_code is rejected on create. Example:
+  {"batch_code":"BATCH-001","name":"Whey Protein",
+   "distributor":"Supplier Ltd","mfg_date":"2026-01-01",
+   "exp_date":"2027-01-01","pcs":25,"price":1200,
+   "flavor":"Chocolate","weight":1,"unit":"kg"}
+
+SPORTS INVENTORY
+GET    /api/admin/inventory/sports/?page=1&page_size=20&search=<text>
+POST   /api/admin/inventory/sports/
+GET    /api/admin/inventory/sports/<id>/
+PUT    /api/admin/inventory/sports/<id>/
+DELETE /api/admin/inventory/sports/<id>/
+
+Create and PUT require name, size, distributor, pcs, and price. pcs and price
+must not be negative; total is calculated as pcs * price. Example:
+  {"name":"Training Gloves","size":"M","distributor":"Supplier Ltd",
+   "pcs":12,"price":800,"color":"Black"}
+
+Both inventory list endpoints return data plus total_value and pagination.
+Create sets created_at/updated_at; update sets updated_at. IDs in detail routes
+are Mongo ObjectIds. Deleting an item permanently removes its record.
+
+9. BILLING AND BILLING HISTORY
+------------------------------
+There is no separate billing-history route. Billing history is the bills
+collection returned by GET /api/admin/inventory/bills/. Each bill response
+includes its associated bill_items as an items array.
+
+GET    /api/admin/inventory/bills/
+POST   /api/admin/inventory/bills/
+GET    /api/admin/inventory/bills/<id>/
+PUT    /api/admin/inventory/bills/<id>/   (currently supports action=complete)
+DELETE /api/admin/inventory/bills/<id>/   (only non-completed bills)
+
+GET bills sorts by created_at descending and returns:
+  {"success":true,"data":[{
+    "_id":"<bill-id>","bill_number":"BILL-0001",
+    "customer_name":"Customer Name","customer_phone":"+10000000000",
+    "customer_address":"Address","total_amount":1800,
+    "status":"completed","items_count":1,"created_at":"...",
+    "updated_at":"...","items":[...]
+  }]}
+
+POST create bill body:
+  {"customer_name":"Customer Name",
+   "customer_phone":"+10000000000",
+   "customer_address":"Optional address",
+   "items":[
+     {"product_id":"<inventory-object-id>",
+      "product_type":"supplement",
+      "name":"Whey Protein",
+      "quantity":2,
+      "price":1000,
+      "discount_percent":10,
+      "total":1800}
+   ]}
+
+Required: non-empty items, customer_name, and customer_phone. product_type
+must identify "supplement" or "sports"; product_id must identify an inventory
+record; quantity must be available in stock. The backend looks up current stock
+price and computes line totals as price * quantity * (1 - discount_percent/100),
+then creates bill and bill_items documents, assigns a BILL-#### number, sets
+status to completed, and immediately decrements inventory. The submitted
+price/total are not authoritative. The backend currently does not explicitly
+validate positive integer quantity, discount bounds, or reject an unknown
+product_type with a clear validation error; validate these before trusting
+client input and consider tightening server-side validation.
+
+A bill item includes product_type, product_id, name, quantity, price,
+discount_percent, total, bill_id, and created_at. It may also carry internal
+pcs_before_sale in the create response. bill_id is a Mongo ObjectId reference
+to bills.
+
+PUT /api/admin/inventory/bills/<id>/ body:
+  {"action":"complete"}
+This reduces item inventory and changes status to completed only when the bill
+is not already completed. Current POST creation already marks the bill completed
+and reduces inventory immediately, so do not call this for a newly created
+completed bill. Completed bills cannot be deleted. Non-completed bills may be
+deleted along with their bill_items. Note: this deletion path does not restore
+inventory if an unfinished bill had already changed stock through another flow.
+
+10. CUSTOMER-FACING ACCOUNT / ORDER ROUTES
+------------------------------------------
+These routes are under <BACKEND_URL>/admin-api/ but are separate from the
+admin-dashboard API and generally use customer authentication where stated.
+
+GET  /admin-api/wake-up/                 Public health check.
+GET  /admin-api/products-public/         Public catalog read; {success,data}.
+POST /admin-api/signup/                  Public signup; body includes name,
+                                         phone, password, optional email and
+                                         referralCode. Returns user and tokens.
+POST /admin-api/login/                   Customer login; phone and password;
+                                         returns user and tokens.
+POST /admin-api/token/refresh/           JWT refresh endpoint.
+GET  /admin-api/profile/                 Customer profile (authenticated).
+GET  /admin-api/profileForOrderPlaced/   Customer profile data (authenticated).
+GET  /admin-api/profileForAccount/       GET/PUT profile/address (authenticated).
+POST /admin-api/auth/change-password/    Authenticated; current_password,
+                                         new_password, confirm_password.
+GET  /admin-api/referrals/               Customer's referrals (authenticated).
+GET  /admin-api/leaderboard/             Public leaderboard.
+POST /admin-api/orders/quote/            Authenticated quote; items and
+                                         optional use_coins; returns totals,
+                                         shipping, coin usage and earned_points.
+POST /admin-api/orders/                  Authenticated customer order creation.
+POST /admin-api/orders/razorpay/create/  Payment order creation.
+POST /admin-api/orders/razorpay/verify/  Payment verification.
+POST /admin-api/auth/forgot-password/    Password reset flow: request OTP.
+POST /admin-api/auth/verify-otp/         Verify OTP.
+POST /admin-api/auth/reset-password/     Reset password after verification.
+
+Customer endpoints' precise request and response formats can depend on the
+RouterFunctions and payment provider implementation; check those handlers
+before integrating a client. Do not confuse customer order/payment routes with
+admin order CRUD or the admin billing/bill-history endpoints.
+
+11. QUICK CURL / FETCH PATTERNS
+-------------------------------
+Admin API via same-origin dashboard proxy (cookie session):
+  fetch('/api/admin/products/?page=1&page_size=20', { credentials: 'include' })
+    .then((r) => r.json())
+
+Create supplement inventory:
+  fetch('/api/admin/inventory/supplements/', {
+    method: 'POST',
+    credentials: 'include',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({
+      batch_code: 'BATCH-001', name: 'Whey Protein',
+      distributor: 'Supplier Ltd', mfg_date: '2026-01-01',
+      exp_date: '2027-01-01', pcs: 25, price: 1200
+    })
+  })
+
+Load billing history:
+  fetch('/api/admin/inventory/bills/', { credentials: 'include' })
+    .then((r) => r.json())
+
+Always check response.ok before treating JSON as success. For paginated lists,
+pass page/page_size and follow pagination metadata when present. Never send
+MongoDB credentials from the browser. Avoid sending password fields except to
+a dedicated authentication/password endpoint.
+
+12. IMPLEMENTATION NOTES / LIMITATIONS
+--------------------------------------
+- The admin CRUD endpoints are protected by the admin JWT authentication class.
+- Admin list endpoints default to page=1 and page_size=20; users, referrals,
+  orders, products, and inventory support pagination. Bills currently return
+  the full bill list and ignore pagination parameters.
+- Product catalog and inventory stock are separate datasets.
+- Most admin serializers accept an arbitrary JSON object; use the field shapes
+  above as guidance, not a strict schema contract.
+- No standalone bill-items endpoint exists. Items are nested in bill responses.
+- No standalone billing-history endpoint exists; use GET /inventory/bills/.
+- Customer-facing and admin APIs share the Django /admin-api/ prefix but use
+  different authentication and response conventions.
+- The API currently has some rough edges in validation and status workflows;
+  enforce business rules on the server before exposing new write paths.
